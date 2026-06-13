@@ -1,0 +1,590 @@
+================================================================================
+   SIMPLELANG GRAMMAR SPECIFICATION MANUAL
+   Compiler Construction – Spring 2026
+   Technique: Recursive Descent / LL(1) Parsing
+================================================================================
+
+TABLE OF CONTENTS
+─────────────────
+  1. Introduction
+  2. Lexical Tokens
+  3. Raw (Original) Grammar – BNF
+  4. Left Recursion Elimination (worked examples)
+  5. Left Factoring (worked examples)
+  6. Final Grammar – EBNF (after transformation)
+  7. FIRST and FOLLOW Sets
+  8. LL(1) Parse Table (key productions)
+  9. Error Recovery Strategy
+  10. Grammar Summary Table
+
+
+────────────────────────────────────────────────────────────────────────────────
+1. INTRODUCTION
+────────────────────────────────────────────────────────────────────────────────
+
+This document formally specifies the grammar of SimpleLang, a simplified
+instructional programming language.  The grammar has been transformed from
+its natural, human-readable form into a form suitable for LL(1) / Recursive
+Descent parsing by applying two systematic transformations:
+
+  a) LEFT RECURSION ELIMINATION  – removes productions of the form A → A α
+  b) LEFT FACTORING              – removes common prefixes from alternatives
+
+Both transformations are shown as step-by-step worked examples in sections 4
+and 5 respectively.
+
+
+────────────────────────────────────────────────────────────────────────────────
+2. LEXICAL TOKENS
+────────────────────────────────────────────────────────────────────────────────
+
+  Category          Token(s)
+  ──────────────    ─────────────────────────────────────────────────
+  Type keywords     int  bool  string  void
+  Control keywords  if  else  for  while  return
+  Boolean literals  true  false
+  Identifier (ID)   [a-zA-Z_][a-zA-Z0-9_]*   (not a keyword)
+  Integer literal   [0-9]+
+  String literal    " [^"]* "
+  Arithmetic ops    +  -  *  /
+  Relational ops    <  >  <=  >=  ==  !=
+  Logical ops       &&  ||  !
+  Assignment        =
+  Punctuation       ;  {  }  (  )  ,
+
+
+────────────────────────────────────────────────────────────────────────────────
+3. RAW (ORIGINAL) GRAMMAR – BNF
+────────────────────────────────────────────────────────────────────────────────
+
+This is the natural, unmodified grammar.
+It contains left recursion and common prefixes (noted inline).
+
+  Program      → Item*
+  Item         → FuncDecl | Statement
+
+  FuncDecl     → Type ID ( ParamList ) Block
+  ParamList    → ε
+               | Param
+               | ParamList , Param          ← LEFT RECURSION
+
+  Param        → Type ID
+
+  Statement    → Type ID ;                  ← common prefix: Type ID
+               | Type ID = Expr ;           ← common prefix: Type ID
+               | ID = Expr ;               ← common prefix: ID
+               | ID ( ArgList ) ;          ← common prefix: ID
+               | if ( Expr ) Block
+               | if ( Expr ) Block else Block
+               | for ( ForInit ; Expr ; ForUpdate ) Block
+               | while ( Expr ) Block
+               | return Expr ;
+               | Block
+
+  ForInit      → Type ID = Expr             ← common prefix: Type ID
+               | ID = Expr                  ← common prefix: ID
+
+  Block        → { Statement* }
+
+  ArgList      → ε
+               | Expr
+               | ArgList , Expr             ← LEFT RECURSION
+
+  Expr         → Expr || AndExpr            ← DIRECT LEFT RECURSION
+               | AndExpr
+
+  AndExpr      → AndExpr && RelExpr         ← DIRECT LEFT RECURSION
+               | RelExpr
+
+  RelExpr      → AddExpr RelOp AddExpr
+               | AddExpr
+
+  AddExpr      → AddExpr + MulExpr          ← DIRECT LEFT RECURSION
+               | AddExpr - MulExpr          ← DIRECT LEFT RECURSION
+               | MulExpr
+
+  MulExpr      → MulExpr * Primary          ← DIRECT LEFT RECURSION
+               | MulExpr / Primary          ← DIRECT LEFT RECURSION
+               | Primary
+
+  Primary      → NUMBER
+               | STR_LIT
+               | true
+               | false
+               | ( Expr )
+               | ID                         ← common prefix: ID
+               | ID ( ArgList )             ← common prefix: ID
+               | - Primary
+
+  RelOp        → <  |  >  |  <=  |  >=  |  ==  |  !=
+
+
+────────────────────────────────────────────────────────────────────────────────
+4. LEFT RECURSION ELIMINATION  (Step-by-Step)
+────────────────────────────────────────────────────────────────────────────────
+
+General algorithm for direct left recursion:
+  A  → A α₁ | A α₂ | … | β₁ | β₂ | …
+  ⟹
+  A  → β₁ A' | β₂ A' | …
+  A' → α₁ A' | α₂ A' | ε
+
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  4a.  Expr  (or-level)                                                  │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    Expr → Expr || AndExpr | AndExpr                                     │
+  │    (α = || AndExpr ,  β = AndExpr)                                      │
+  │                                                                         │
+  │  AFTER ELIMINATION:                                                     │
+  │    Expr  → AndExpr Expr'                                                │
+  │    Expr' → || AndExpr Expr'  |  ε                                       │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  4b.  AndExpr  (and-level)                                              │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    AndExpr → AndExpr && RelExpr | RelExpr                               │
+  │                                                                         │
+  │  AFTER ELIMINATION:                                                     │
+  │    AndExpr  → RelExpr AndExpr'                                          │
+  │    AndExpr' → && RelExpr AndExpr'  |  ε                                 │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  4c.  AddExpr  (addition / subtraction)                                 │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    AddExpr → AddExpr + MulExpr | AddExpr - MulExpr | MulExpr           │
+  │    (α₁ = + MulExpr,  α₂ = - MulExpr,  β = MulExpr)                    │
+  │                                                                         │
+  │  AFTER ELIMINATION:                                                     │
+  │    AddExpr  → MulExpr AddExpr'                                          │
+  │    AddExpr' → + MulExpr AddExpr'                                        │
+  │             | - MulExpr AddExpr'                                        │
+  │             | ε                                                         │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  4d.  MulExpr  (multiplication / division)                              │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    MulExpr → MulExpr * Primary | MulExpr / Primary | Primary           │
+  │                                                                         │
+  │  AFTER ELIMINATION:                                                     │
+  │    MulExpr  → Primary MulExpr'                                          │
+  │    MulExpr' → * Primary MulExpr'                                        │
+  │             | / Primary MulExpr'                                        │
+  │             | ε                                                         │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  4e.  ParamList  (parameter list)                                       │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    ParamList → ε | Param | ParamList , Param                           │
+  │                                                                         │
+  │  AFTER ELIMINATION (using EBNF * / + notation):                        │
+  │    ParamList → ε | Param (, Param)*                                     │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  4f.  ArgList  (argument list)                                          │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    ArgList → ε | Expr | ArgList , Expr                                 │
+  │                                                                         │
+  │  AFTER ELIMINATION:                                                     │
+  │    ArgList → ε | Expr (, Expr)*                                         │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+
+────────────────────────────────────────────────────────────────────────────────
+5. LEFT FACTORING  (Step-by-Step)
+────────────────────────────────────────────────────────────────────────────────
+
+General algorithm:
+  A → α β₁ | α β₂          (common prefix α)
+  ⟹
+  A  → α A'
+  A' → β₁ | β₂
+
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  5a.  Statement – ID-started productions                                │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    Statement → ID = Expr ;                                              │
+  │              | ID ( ArgList ) ;                                         │
+  │    (common prefix: ID)                                                  │
+  │                                                                         │
+  │  FACTORED:                                                              │
+  │    IDStmt     → ID IDStmtTail ;                                         │
+  │    IDStmtTail → = Expr                                                  │
+  │               | ( ArgList )                                             │
+  │                                                                         │
+  │  Decision token after ID:                                               │
+  │    =  → assignment branch                                               │
+  │    (  → function-call branch                                            │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  5b.  Statement – Type-keyword-started productions                      │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    Statement → Type ID ;                                                │
+  │              | Type ID = Expr ;      (declaration with initializer)     │
+  │    (common prefix: Type ID)                                             │
+  │                                                                         │
+  │  FACTORED:                                                              │
+  │    VarDeclStmt → Type ID VarDeclTail ;                                  │
+  │    VarDeclTail → = Expr  |  ε                                           │
+  │                                                                         │
+  │  Decision token after Type ID:                                          │
+  │    =  → initialised declaration                                         │
+  │    ;  → uninitialised declaration (VarDeclTail → ε)                    │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  5c.  Item – top-level ambiguity (function vs. statement)              │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    Item → FuncDecl | Statement                                          │
+  │    FuncDecl → Type ID ( ParamList ) Block                               │
+  │    Statement → Type ID VarDeclTail ;  (when item starts with a type)   │
+  │    (common prefix: Type ID)                                             │
+  │                                                                         │
+  │  RESOLUTION (2-token lookahead):                                        │
+  │    If current = Type AND peek(1) = ID AND peek(2) = (                  │
+  │      → parse FuncDecl                                                   │
+  │    Else if current = Type                                               │
+  │      → parse Statement (VarDeclStmt)                                    │
+  │                                                                         │
+  │  Note: peek(2) suffices because function names are always followed by   │
+  │  '(' while variable names are followed by '=' or ';'.                  │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  5d.  Primary – ID vs. ID(ArgList)                                     │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    Primary → ID                                                         │
+  │            | ID ( ArgList )                                             │
+  │    (common prefix: ID)                                                  │
+  │                                                                         │
+  │  FACTORED:                                                              │
+  │    Primary     → ID PrimaryTail                                         │
+  │    PrimaryTail → ( ArgList )   |   ε                                    │
+  │                                                                         │
+  │  Decision token after ID:                                               │
+  │    (  → function call in expression                                     │
+  │    other → plain variable reference (PrimaryTail → ε)                  │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  5e.  IfStmt – optional else clause                                     │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    IfStmt → if ( Expr ) Block                                           │
+  │           | if ( Expr ) Block else Block                                │
+  │    (common prefix: if ( Expr ) Block)                                   │
+  │                                                                         │
+  │  FACTORED:                                                              │
+  │    IfStmt → if ( Expr ) Block ElsePart                                  │
+  │    ElsePart → else Block  |  ε                                          │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  5f.  ForInit – Type-prefixed vs. ID-only                               │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │  ORIGINAL:                                                              │
+  │    ForInit → Type ID = Expr    (declares a new loop variable)           │
+  │            | ID = Expr         (reuses an existing variable)            │
+  │                                                                         │
+  │  Decision token:                                                        │
+  │    Type keyword → declaration form                                      │
+  │    ID           → plain assignment form                                 │
+  │  (No common prefix between Type and ID — already disjoint FIRSTs.)     │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+
+────────────────────────────────────────────────────────────────────────────────
+6. FINAL GRAMMAR – EBNF  (after all transformations)
+────────────────────────────────────────────────────────────────────────────────
+
+Notation:
+  A*       zero or more repetitions of A
+  A+       one or more repetitions of A
+  A?       zero or one occurrence of A
+  [A]      optional (same as A?)
+  (A | B)  alternation
+
+── Program Structure ───────────────────────────────────────────────────────────
+
+  Program  → Item*  EOF
+
+  Item     → FuncDecl
+           | Statement
+
+── Function Declaration ────────────────────────────────────────────────────────
+
+  FuncDecl  → Type ID ( ParamList ) Block
+
+  ParamList → ε
+            | Param (, Param)*
+
+  Param     → Type ID
+
+  Type      → int | bool | string | void
+
+── Statements ──────────────────────────────────────────────────────────────────
+
+  Statement → VarDeclStmt
+            | IDStmt
+            | IfStmt
+            | ForStmt
+            | WhileStmt
+            | ReturnStmt
+            | Block
+            | ;
+
+  VarDeclStmt → Type ID VarDeclTail ;
+  VarDeclTail → = Expr | ε
+
+  IDStmt      → ID IDStmtTail ;
+  IDStmtTail  → = Expr             (assignment)
+              | ( ArgList )        (function call statement)
+
+  IfStmt    → if ( Expr ) Block ElsePart
+  ElsePart  → else Block | ε
+
+  ForStmt   → for ( ForInit ; Expr ; ID = Expr ) Block
+  ForInit   → Type ID = Expr
+            | ID = Expr
+
+  WhileStmt → while ( Expr ) Block
+
+  ReturnStmt→ return Expr ;
+
+  Block     → { Statement* }
+
+── Arguments ───────────────────────────────────────────────────────────────────
+
+  ArgList   → ε
+            | Expr (, Expr)*
+
+── Expressions (left recursion eliminated, precedence encoded in hierarchy) ─────
+
+  Expr      → AndExpr (|| AndExpr)*
+
+  AndExpr   → RelExpr (&& RelExpr)*
+
+  RelExpr   → AddExpr [RelOp AddExpr]
+
+  RelOp     → <  |  >  |  <=  |  >=  |  ==  |  !=
+
+  AddExpr   → MulExpr ((+ | -) MulExpr)*
+
+  MulExpr   → Primary ((* | /) Primary)*
+
+  Primary   → NUMBER
+            | STR_LIT
+            | true
+            | false
+            | ( Expr )
+            | - Primary
+            | ID PrimaryTail
+
+  PrimaryTail → ( ArgList )       (function call in expression)
+              | ε                 (variable reference)
+
+── Operator Precedence (lowest to highest) ─────────────────────────────────────
+
+  Level 1  (lowest)    ||
+  Level 2              &&
+  Level 3              <  >  <=  >=  ==  !=
+  Level 4              +  -
+  Level 5              *  /
+  Level 6  (highest)   unary -,  function call,  parentheses,  literals
+
+
+────────────────────────────────────────────────────────────────────────────────
+7. FIRST and FOLLOW SETS
+────────────────────────────────────────────────────────────────────────────────
+
+  Non-terminal    FIRST set                              FOLLOW set
+  ──────────────  ─────────────────────────────────────  ──────────────────────
+  Program         int bool string void if for while       { EOF }
+                  while return { ID NUMBER STR_LIT
+                  true false ( ;
+
+  Item            int bool string void if for while       FIRST(Item) ∪ {EOF}
+                  return { ID NUMBER STR_LIT true false (
+
+  FuncDecl        int bool string void                    FIRST(Item) ∪ {EOF}
+
+  Statement       int bool string void if for while       } EOF FIRST(Item)
+                  return { ID ;
+
+  VarDeclStmt     int bool string void                    FIRST(Statement) ∪ {}
+
+  IDStmt          ID                                      FIRST(Statement) ∪ {}
+
+  IfStmt          if                                      FIRST(Statement) ∪ {}
+
+  ForStmt         for                                     FIRST(Statement) ∪ {}
+
+  WhileStmt       while                                   FIRST(Statement) ∪ {}
+
+  ReturnStmt      return                                  FIRST(Statement) ∪ {}
+
+  Block           {                                       FIRST(Statement) ∪ {}
+
+  Expr            NUMBER STR_LIT true false ( - ID        ) ; ,
+
+  AndExpr         NUMBER STR_LIT true false ( - ID        ) ; , ||
+
+  RelExpr         NUMBER STR_LIT true false ( - ID        ) ; , || &&
+
+  AddExpr         NUMBER STR_LIT true false ( - ID        ) ; , || && < > <=
+                                                         >= == !=
+
+  MulExpr         NUMBER STR_LIT true false ( - ID        ) ; , || && RelOp
+                                                         + -
+
+  Primary         NUMBER STR_LIT true false ( - ID        ) ; , || && RelOp
+                                                         + - * /
+
+  PrimaryTail     (  ε                                   ) ; , || && RelOp
+                                                         + - * /
+
+  ParamList       int bool string void  ε                )
+
+  ArgList         NUMBER STR_LIT true false ( - ID  ε    )
+
+  Type            int bool string void                    ID
+
+
+────────────────────────────────────────────────────────────────────────────────
+8. LL(1) PARSE TABLE (key productions)
+────────────────────────────────────────────────────────────────────────────────
+
+  Below shows which production is selected based on the current non-terminal
+  and the lookahead token.  'sync' marks synchronisation tokens used in
+  error recovery.
+
+  Non-terminal    Lookahead           → Production
+  ──────────────  ──────────────────  ────────────────────────────────────────
+  Item            int/bool/string/    → FuncDecl  (if peek(2) == '(')
+                  void                → VarDeclStmt (otherwise)
+                  ID                  → IDStmt
+                  if                  → IfStmt
+                  for                 → ForStmt
+                  while               → WhileStmt
+                  return              → ReturnStmt
+                  {                   → Block
+
+  IDStmtTail      =                   → = Expr
+                  (                   → ( ArgList )
+
+  VarDeclTail     =                   → = Expr
+                  ;                   → ε
+
+  ElsePart        else                → else Block
+                  other               → ε
+
+  Expr'           ||                  → || AndExpr Expr'
+                  ), ;, ,             → ε
+
+  AndExpr'        &&                  → && RelExpr AndExpr'
+                  ), ;, ,, ||         → ε
+
+  AddExpr'        +                   → + MulExpr AddExpr'
+                  -                   → - MulExpr AddExpr'
+                  ), ;, ,, ||, &&,    → ε
+                  RelOp
+
+  MulExpr'        *                   → * Primary MulExpr'
+                  /                   → / Primary MulExpr'
+                  ), ;, ,, ||, &&,    → ε
+                  RelOp, +, -
+
+  Primary         NUMBER              → NUMBER
+                  STR_LIT             → STR_LIT
+                  true                → true
+                  false               → false
+                  (                   → ( Expr )
+                  -                   → - Primary
+                  ID                  → ID PrimaryTail
+
+  PrimaryTail     (                   → ( ArgList )
+                  other               → ε
+
+
+────────────────────────────────────────────────────────────────────────────────
+9. ERROR RECOVERY STRATEGY
+────────────────────────────────────────────────────────────────────────────────
+
+  The parser uses PANIC-MODE RECOVERY:
+
+  1. When a SyntaxError is detected, the error message (including line number)
+     is recorded.
+
+  2. The parser then skips tokens one by one until it reaches a safe
+     SYNCHRONISATION POINT:
+       •  ';'   – always consumed, allowing the next statement to begin
+       •  '}'   – left unconsumed for the enclosing Block to consume
+       •  EOF   – parsing halts
+
+  3. At least one token is always consumed on error to guarantee progress
+     (preventing infinite loops).
+
+  4. After recovery, parsing resumes at the next top-level item, allowing
+     MULTIPLE ERRORS to be reported in a single pass.
+
+  Error message format:
+     Syntax Error at line <N>: <description>, but found '<token>'
+
+
+────────────────────────────────────────────────────────────────────────────────
+10. GRAMMAR SUMMARY TABLE
+────────────────────────────────────────────────────────────────────────────────
+
+  Production #  Non-terminal    Production Body
+  ────────────  ──────────────  ───────────────────────────────────────────────
+  G-01          Program         Item* EOF
+  G-02          Item            FuncDecl | Statement
+  G-03          FuncDecl        Type ID ( ParamList ) Block
+  G-04          ParamList       ε | Param (, Param)*
+  G-05          Param           Type ID
+  G-06          Type            int | bool | string | void
+  G-07          Statement       VarDeclStmt | IDStmt | IfStmt | ForStmt
+                                | WhileStmt | ReturnStmt | Block | ;
+  G-08          VarDeclStmt     Type ID VarDeclTail ;
+  G-09          VarDeclTail     = Expr | ε
+  G-10          IDStmt          ID IDStmtTail ;
+  G-11          IDStmtTail      = Expr | ( ArgList )
+  G-12          IfStmt          if ( Expr ) Block ElsePart
+  G-13          ElsePart        else Block | ε
+  G-14          ForStmt         for ( ForInit ; Expr ; ID = Expr ) Block
+  G-15          ForInit         Type ID = Expr | ID = Expr
+  G-16          WhileStmt       while ( Expr ) Block
+  G-17          ReturnStmt      return Expr ;
+  G-18          Block           { Statement* }
+  G-19          ArgList         ε | Expr (, Expr)*
+  G-20          Expr            AndExpr (|| AndExpr)*
+  G-21          AndExpr         RelExpr (&& RelExpr)*
+  G-22          RelExpr         AddExpr [RelOp AddExpr]
+  G-23          RelOp           < | > | <= | >= | == | !=
+  G-24          AddExpr         MulExpr ((+ | -) MulExpr)*
+  G-25          MulExpr         Primary ((* | /) Primary)*
+  G-26          Primary         NUMBER | STR_LIT | true | false
+                                | ( Expr ) | - Primary
+                                | ID PrimaryTail
+  G-27          PrimaryTail     ( ArgList ) | ε
+
+================================================================================
+  END OF SIMPLELANG GRAMMAR SPECIFICATION MANUAL
+================================================================================
